@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useState, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -10,14 +10,140 @@ import {
   TextInput,
   ScrollView,
   Animated,
-} from "react-native";
-import { StatusBar } from "expo-status-bar";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+  Easing, // Import Easing para transições mais suaves
+} from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Ionicons, FontAwesome } from '@expo/vector-icons';
+import { Audio } from 'expo-av'; // Importar Audio do expo-av
+
+// Componente de animação da Pokébola
+const PokeballAnimation = ({ onAnimationEnd }) => {
+  // Valores de animação para cada efeito
+  const pokeballScale = useRef(new Animated.Value(0)).current;
+  const pokeballOpacity = useRef(new Animated.Value(1)).current;
+  const flashScale = useRef(new Animated.Value(0)).current;
+  const flashOpacity = useRef(new Animated.Value(0)).current;
+  const backgroundOpacity = useRef(new Animated.Value(1)).current;
+  const soundInstance = useRef(null); // Ref para garantir que o som toque uma única vez
+
+  useEffect(() => {
+    const playSoundAndAnimate = async () => {
+      // Garante que o som só será carregado e tocado uma vez
+      if (!soundInstance.current) {
+        try {
+          const { sound } = await Audio.Sound.createAsync(
+             require('./assets/pokebola.mp3'), // Certifique-se que o caminho está correto
+             { volume: 0.5 } // Volume reduzido para 50%
+          );
+          soundInstance.current = sound;
+          await sound.playAsync();
+        } catch (err) {
+          console.log("Erro ao tocar o som:", err);
+        }
+      }
+
+      // Orquestra a sequência completa de animações para durar ~5 segundos
+      Animated.sequence([
+        // 1. A Pokébola "salta" na tela (800ms)
+        Animated.timing(pokeballScale, {
+          toValue: 1,
+          duration: 800,
+          easing: Easing.bounce,
+          useNativeDriver: true,
+        }),
+        // Pausa longa para sincronizar com o som (1500ms)
+        Animated.delay(1500),
+
+        // 2. Um pequeno "bounce" para dar vida (450ms)
+        Animated.sequence([
+          Animated.timing(pokeballScale, { toValue: 1.1, duration: 150, useNativeDriver: true }),
+          Animated.timing(pokeballScale, { toValue: 0.95, duration: 150, useNativeDriver: true }),
+          Animated.timing(pokeballScale, { toValue: 1.05, duration: 150, useNativeDriver: true }),
+        ]),
+        // Outra pausa longa (1850ms)
+        Animated.delay(1850),
+
+        // 3. Animação final em paralelo (400ms)
+        Animated.parallel([
+          Animated.timing(pokeballScale, {
+            toValue: 0,
+            duration: 400,
+            easing: Easing.in(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(pokeballOpacity, {
+            toValue: 0,
+            duration: 400,
+            useNativeDriver: true,
+          }),
+           Animated.timing(backgroundOpacity, {
+            toValue: 0,
+            duration: 400,
+            useNativeDriver: true,
+          }),
+          Animated.sequence([
+            Animated.timing(flashOpacity, { toValue: 1, duration: 100, useNativeDriver: true }),
+            Animated.timing(flashOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
+          ]),
+          Animated.timing(flashScale, {
+            toValue: 3,
+            duration: 400,
+            useNativeDriver: true,
+          }),
+        ]),
+      ]).start(() => {
+        if (onAnimationEnd) {
+          onAnimationEnd();
+        }
+      });
+    };
+
+    playSoundAndAnimate();
+    
+    // Limpeza ao desmontar o componente
+    return () => {
+        if(soundInstance.current) {
+            soundInstance.current.unloadAsync();
+        }
+    }
+
+  }, [onAnimationEnd]);
+
+  // Renderiza a animação
+  return (
+    <Animated.View style={[styles.pokeballLoadingContainer, { opacity: backgroundOpacity }]}>
+      <View style={styles.pokeballAnimContainer}>
+        <Animated.View
+          style={[
+            styles.pokeballFlash,
+            {
+              opacity: flashOpacity,
+              transform: [{ scale: flashScale }],
+            },
+          ]}
+        />
+        <Animated.Image
+          source={require('./assets/pokebola.png')}
+          style={[
+            styles.pokeballImage,
+            {
+              opacity: pokeballOpacity,
+              transform: [{ scale: pokeballScale }],
+            },
+          ]}
+        />
+      </View>
+       <Text style={styles.loadingText}>Carregando...</Text>
+    </Animated.View>
+  );
+};
 
 // Componente para exibir os detalhes de um Pokémon
 const PokemonDetails = ({ pokemon, onSelectPokemon, isFavorite, onToggleFavorite }) => {
   const [evolutionChain, setEvolutionChain] = useState([]);
   const [evolutionLoading, setEvolutionLoading] = useState(true);
+  const [sound, setSound] = useState(); // Estado para gerenciar o objeto de som
 
   const typeColors = {
     normal: "#A8A77A", fire: "#EE8130", water: "#6390F0",
@@ -28,12 +154,40 @@ const PokemonDetails = ({ pokemon, onSelectPokemon, isFavorite, onToggleFavorite
     steel: "#B7B7CE", dark: "#705746", fairy: "#D685AD",
   };
 
-  const playPokemonCry = (cryUrl) => {
-    if (cryUrl) {
-      const cryAudio = new Audio(cryUrl);
-      cryAudio.play().catch((err) => console.log("Autoplay blocked:", err));
+  async function playPokemonCry() {
+    // Para o som anterior se estiver tocando
+    if (sound) {
+        await sound.stopAsync();
+        await sound.unloadAsync();
+        setSound(undefined);
     }
-  };
+
+    if (pokemon.cries?.latest) {
+      try {
+        const { sound: newSound } = await Audio.Sound.createAsync(
+           { uri: pokemon.cries.latest }
+        );
+        setSound(newSound);
+        await newSound.playAsync(); 
+      } catch (error) {
+        console.log("Erro ao tocar o som do Pokémon:", error)
+      }
+    }
+  }
+
+  useEffect(() => {
+    playPokemonCry();
+    setEvolutionLoading(true);
+    fetchEvolutionChain(pokemon.species.url);
+
+    // Efeito de limpeza para descarregar o som quando o componente é desmontado
+    return () => {
+        if (sound) {
+            sound.unloadAsync();
+        }
+    }
+  }, [pokemon]); // Roda sempre que o pokémon mudar
+
 
   const fetchEvolutionChain = async (speciesUrl) => {
     try {
@@ -60,12 +214,6 @@ const PokemonDetails = ({ pokemon, onSelectPokemon, isFavorite, onToggleFavorite
       setEvolutionLoading(false);
     }
   };
-
-  useEffect(() => {
-    playPokemonCry(pokemon.cries?.latest);
-    setEvolutionLoading(true);
-    fetchEvolutionChain(pokemon.species.url);
-  }, [pokemon.cries?.latest, pokemon.species.url]);
 
   return (
     <ScrollView contentContainerStyle={styles.detailsContainer}>
@@ -137,34 +285,6 @@ const PokemonDetails = ({ pokemon, onSelectPokemon, isFavorite, onToggleFavorite
   );
 };
 
-// Componente de animação da Pokébola
-const PokeballAnimation = () => {
-  const spinValue = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    Animated.loop(
-      Animated.timing(spinValue, {
-        toValue: 1,
-        duration: 1500,
-        useNativeDriver: true,
-      })
-    ).start();
-  }, [spinValue]);
-
-  const spin = spinValue.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
-
-  return (
-    <View style={styles.pokeballAnimContainer}>
-      <Animated.Image
-        source={{ uri: "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/items/poke-ball.png" }}
-        style={[styles.pokeballImage, { transform: [{ rotate: spin }] }]}
-      />
-    </View>
-  );
-};
 
 export default function App() {
   const [pokemons, setPokemons] = useState([]);
@@ -175,8 +295,26 @@ export default function App() {
   const [showingFavorites, setShowingFavorites] = useState(false);
   const [isWelcomeScreenVisible, setIsWelcomeScreenVisible] = useState(true);
   const [isAnimating, setIsAnimating] = useState(false);
+  const [loadingText, setLoadingText] = useState("Iniciando o sistema...");
 
-  // Função para salvar favoritos no AsyncStorage
+  const loadingMessages = [
+    "Sincronizando Pokédex...",
+    "Carregando dados...",
+    "Conectando ao Professor Oak...",
+    "Preparando a aventura...",
+  ];
+
+  useEffect(() => {
+    if (loading || isAnimating) {
+      let index = 0;
+      const interval = setInterval(() => {
+        index = (index + 1) % loadingMessages.length;
+        setLoadingText(loadingMessages[index]);
+      }, 2000);
+      return () => clearInterval(interval);
+    }
+  }, [loading, isAnimating]);
+
   const saveFavorites = async (favorites) => {
     try {
       await AsyncStorage.setItem("favoritePokemons", JSON.stringify(favorites));
@@ -185,7 +323,6 @@ export default function App() {
     }
   };
 
-  // Função para carregar favoritos do AsyncStorage
   const loadFavorites = async () => {
     try {
       const favorites = await AsyncStorage.getItem("favoritePokemons");
@@ -246,14 +383,19 @@ export default function App() {
     }
   };
 
+  const startAnimationAndApp = () => {
+    setIsAnimating(true);
+  };
+
+  const handleAnimationEnd = () => {
+    setIsWelcomeScreenVisible(false);
+    setIsAnimating(false);
+  };
+
   // Renderiza a animação após o clique
   if (isAnimating) {
-    return (
-      <View style={styles.pokeballLoadingContainer}>
-        <PokeballAnimation />
-        <Text style={styles.loadingText}>Sincronizando Pokédex...</Text>
-      </View>
-    );
+    // Agora o próprio componente de animação controla o fundo e o texto
+    return <PokeballAnimation onAnimationEnd={handleAnimationEnd} />;
   }
 
   // Renderiza a tela de boas-vindas
@@ -267,13 +409,7 @@ export default function App() {
         <Text style={styles.welcomeTitle}>Bem-vindo à Pokédex!</Text>
         <TouchableOpacity 
           style={styles.startButton} 
-          onPress={() => {
-            setIsAnimating(true);
-            setTimeout(() => {
-              setIsWelcomeScreenVisible(false);
-              setIsAnimating(false);
-            }, 2000); // 2 segundos para a animação
-          }}
+          onPress={startAnimationAndApp}
         >
           <Text style={styles.startButtonText}>Começar</Text>
         </TouchableOpacity>
@@ -283,9 +419,9 @@ export default function App() {
 
   if (loading) {
     return (
-      <View style={styles.pokeballLoadingContainer}>
-        <PokeballAnimation />
-        <Text style={styles.loadingText}>Iniciando o sistema...</Text>
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#fff" />
+        <Text style={styles.loadingText}>{loadingText}</Text>
       </View>
     );
   }
@@ -293,9 +429,7 @@ export default function App() {
   return (
     <View style={styles.appContainer}>
       <StatusBar style="light" />
-      {/* Estrutura principal da Pokédex (Visual) */}
       <View style={styles.pokedexShell}>
-        {/* Detalhes superiores */}
         <View style={styles.topDetails}>
           <View style={styles.sensorContainer}>
             <View style={styles.sensorOuter}>
@@ -309,10 +443,8 @@ export default function App() {
           </View>
         </View>
 
-        {/* Linha divisória */}
         <View style={styles.dividerLine} />
 
-        {/* Estrutura da tela */}
         <View style={styles.screenFrame}>
           <View style={styles.screen}>
             {selected ? (
@@ -372,54 +504,28 @@ export default function App() {
               onPress={() => setSelected(null)}
               style={styles.blueButton}
             >
-              <View>
-                <svg
-                  width="30"
-                  height="30"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                >
-                  <path
-                    d="M10 20V14H14V20H19V12H22L12 3L2 12H5V20H10Z"
-                    fill="white"
-                  />
-                </svg>
-              </View>
+              <Ionicons name="home" size={28} color="white" />
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleGoBack}
               style={styles.greenButton}
             >
-              <View>
-                <svg
-                  width="24"
-                  height="24"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  xmlns="http://www.w3.org/2000/svg"
-                >
-                  <path
-                    d="M19 12H5M5 12L12 19M5 12L12 5"
-                    stroke="white"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              </View>
+              <Ionicons name="arrow-back" size={22} color="white" />
             </TouchableOpacity>
-             <TouchableOpacity 
+              <TouchableOpacity 
               onPress={() => setShowingFavorites(!showingFavorites)} 
               style={styles.favoritesButton}
             >
-              <Text style={styles.favoritesButtonText}>{showingFavorites ? "Todos" : "⭐"}</Text>
+              <FontAwesome name={showingFavorites ? "list" : "star"} size={20} color="white" />
             </TouchableOpacity>
           </View>
           <View style={styles.rightButtonsContainer}>
             <View style={styles.dpadContainer}>
-              <View style={[styles.dpad, styles.dpadHorizontal]} />
-              <View style={[styles.dpad, styles.dpadVertical]} />
+                <View style={[styles.dpadButton, styles.dpadUp]} />
+                <View style={[styles.dpadButton, styles.dpadDown]} />
+                <View style={[styles.dpadButton, styles.dpadLeft]} />
+                <View style={[styles.dpadButton, styles.dpadRight]} />
+                <View style={[styles.dpadButton, styles.dpadCenter]} />
             </View>
           </View>
         </View>
@@ -431,9 +537,13 @@ export default function App() {
 const styles = StyleSheet.create({
   appContainer: {
     flex: 1,
-    backgroundColor: "#2a75bb",
-    alignItems: "center",
-    justifyContent: "center",
+    backgroundColor: "#B62A2B", // Cor de fundo principal agora é o vermelho da Pokédex
+  },
+   loadingContainer: {
+    flex: 1,
+    backgroundColor: '#B62A2B',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pokeballLoadingContainer: {
     flex: 1,
@@ -444,7 +554,6 @@ const styles = StyleSheet.create({
   pokeballImage: {
     width: 150,
     height: 150,
-    marginBottom: 20,
     resizeMode: 'contain',
   },
   pokeballAnimContainer: {
@@ -452,11 +561,20 @@ const styles = StyleSheet.create({
     height: 150,
     alignItems: 'center',
     justifyContent: 'center',
+    marginBottom: 20,
+  },
+  pokeballFlash: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: 'white',
+    position: 'absolute',
   },
   loadingText: {
     color: "#fff",
     marginTop: 10,
     fontSize: 18,
+    fontWeight: 'bold'
   },
   welcomeContainer: {
     flex: 1,
@@ -499,24 +617,13 @@ const styles = StyleSheet.create({
     textShadowOffset: { width: 1, height: 1 },
     textShadowRadius: 2,
   },
-  // Estrutura do corpo da Pokédex
   pokedexShell: {
-    width: "103%",
-    aspectRatio: 1 / 1.7,
+    flex: 1,
+    width: "100%",
     backgroundColor: "#B62A2B",
-    borderRadius: 30,
-    borderWidth: 2,
-    borderColor: "black",
     padding: 20,
-    shadowColor: "black",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.5,
-    shadowRadius: 10,
-    elevation: 20,
-    position: "relative",
-    overflow: "hidden", // Para esconder elementos que saem do contorno
+    paddingTop: 50, // Aumenta o padding superior para a área do notch
   },
-  // Topo da Pokédex com sensor e luzes
   topDetails: {
     flexDirection: "row",
     alignItems: "center",
@@ -577,42 +684,37 @@ const styles = StyleSheet.create({
   greenLight: { backgroundColor: "#4CAF50" },
   yellowLight: { backgroundColor: "#FFEB3B" },
   redLight: { backgroundColor: "#F44336" },
-  // Linha branca divisória
   dividerLine: {
     width: "100%",
     height: 3,
     backgroundColor: "white",
     marginTop: 10,
   },
-  // Frame da tela
   screenFrame: {
-    width: "90%",
-    height: "65%", // Aumentei a altura da tela
-    backgroundColor: "#2a75bb", // Alterei a cor para combinar com o fundo
+    flex: 1, // Faz o frame da tela ocupar o espaço restante
+    width: "95%", // Aumenta um pouco a largura
+    backgroundColor: "#2a75bb",
     borderWidth: 2,
     borderColor: "black",
-    borderBottomLeftRadius: 15,
-    borderBottomRightRadius: 15,
-    borderTopLeftRadius: 5,
-    borderTopRightRadius: 5,
+    borderRadius: 15,
     padding: 5,
     alignSelf: "center",
     marginTop: 15,
+    marginBottom: 10,
   },
   screen: {
     flex: 1,
-    backgroundColor: "#333", // A tela agora é escura novamente
-    borderRadius: 5,
+    backgroundColor: "#333",
+    borderRadius: 10, // Bordas mais suaves
     overflow: "hidden",
   },
-  // Estilo da lista de Pokémon dentro da tela
   listContainer: {
     flex: 1,
     padding: 10,
   },
   searchInput: {
-    backgroundColor: "#444", // Fundo da barra de busca escuro
-    color: "#fff", // Texto da busca branco
+    backgroundColor: "#444",
+    color: "#fff",
     height: 35,
     borderRadius: 5,
     paddingHorizontal: 10,
@@ -622,7 +724,7 @@ const styles = StyleSheet.create({
     borderColor: "#555",
   },
   list: {
-    justifyContent: "center",
+    paddingBottom: 10,
   },
   pokemonCard: {
     backgroundColor: "#333",
@@ -646,7 +748,7 @@ const styles = StyleSheet.create({
     marginTop: 5,
     fontSize: 10,
     fontWeight: "bold",
-    color: "white", // Cor da fonte agora é branca
+    color: "white",
     textAlign: "center",
   },
   emptyListMessage: {
@@ -659,10 +761,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     textAlign: 'center',
   },
-  // Estilo da tela de detalhes do Pokémon
   detailsContainer: {
     alignItems: "center",
-    justifyContent: "center",
+    justifyContent: "flex-start", // Alinha ao topo
     padding: 10,
   },
   detailsCard: {
@@ -730,7 +831,6 @@ const styles = StyleSheet.create({
   infoLabel: {
     fontWeight: "bold",
   },
-  // Container da evolução
   evolutionContainer: {
     marginTop: 20,
     backgroundColor: "#444",
@@ -746,13 +846,14 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   evolutionList: {
-    flexDirection: "row",
-    justifyContent: "center",
-    flexWrap: "wrap",
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
   },
   evolutionItem: {
     alignItems: "center",
     marginHorizontal: 10,
+    marginBottom: 10,
   },
   evolutionImage: {
     width: 80,
@@ -775,13 +876,13 @@ const styles = StyleSheet.create({
     shadowRadius: 3.84,
     elevation: 5,
   },
-  // Área de controle na parte inferior
   bottomBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 20,
-    marginTop: 20,
+    paddingBottom: 20, // Garante espaço na parte inferior
+    marginTop: 'auto', // Empurra a barra para o fundo
   },
   leftButtonsContainer: {
     flexDirection: 'row',
@@ -819,34 +920,58 @@ const styles = StyleSheet.create({
   },
   dpadContainer: {
     position: 'relative',
-    width: 70,
-    height: 70,
+    width: 80, // Aumentei um pouco para acomodar melhor o novo design
+    height: 80,
     marginLeft: 10,
   },
-  dpad: {
+  dpadButton: {
     position: 'absolute',
     backgroundColor: '#333',
     borderColor: 'black',
     borderWidth: 1,
     shadowColor: "black",
-    shadowOffset: { width: 0, height: 3 },
+    shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.3,
-    shadowRadius: 3,
-    elevation: 5,
+    shadowRadius: 2,
+    elevation: 4,
   },
-  dpadHorizontal: {
-    width: '100%',
-    height: 20,
-    top: '50%',
-    left: 0,
-    marginTop: -10,
-  },
-  dpadVertical: {
-    height: '100%',
-    width: 20,
-    left: '50%',
+  dpadUp: {
+    height: '40%',
+    width: '34%',
     top: 0,
-    marginLeft: -10,
+    left: '33%',
+    borderTopLeftRadius: 8,
+    borderTopRightRadius: 8,
+  },
+  dpadDown: {
+    height: '40%',
+    width: '34%',
+    bottom: 0,
+    left: '33%',
+    borderBottomLeftRadius: 8,
+    borderBottomRightRadius: 8,
+  },
+  dpadLeft: {
+    width: '40%',
+    height: '34%',
+    left: 0,
+    top: '33%',
+    borderTopLeftRadius: 8,
+    borderBottomLeftRadius: 8,
+  },
+  dpadRight: {
+    width: '40%',
+    height: '34%',
+    right: 0,
+    top: '33%',
+    borderTopRightRadius: 8,
+    borderBottomRightRadius: 8,
+  },
+  dpadCenter: {
+    width: '34%',
+    height: '34%',
+    top: '33%',
+    left: '33%',
   },
   favoritesButton: {
     backgroundColor: "#FFEB3B",
@@ -867,3 +992,4 @@ const styles = StyleSheet.create({
     color: 'white',
   },
 });
+
